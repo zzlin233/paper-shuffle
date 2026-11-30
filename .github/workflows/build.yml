@@ -1,0 +1,89 @@
+name: Build and verify
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: integration-test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -r requirements.txt pytest
+      - run: python -m pytest
+      - name: Migrate and test PostgreSQL
+        env:
+          DATABASE_URL: postgresql+psycopg://postgres:integration-test@localhost:5432/postgres
+          TEST_POSTGRES_URL: postgresql+psycopg://postgres:integration-test@localhost:5432/postgres
+        run: |
+          python -m server migrate
+          python -m pytest
+
+  clients:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            platform: Windows-x64
+          - runner: ubuntu-latest
+            platform: Android-arm64
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        if: runner.os == 'Linux'
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.9"
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        run: |
+          flutter build windows --release --no-pub
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          choco install nsis -y --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Set-Location ..
+          New-Item -ItemType Directory -Force dist | Out-Null
+          ./packaging/package-windows.ps1
+      - name: Build Android APK
+        if: runner.os == 'Linux'
+        run: |
+          flutter build apk --release --no-pub --target-platform android-arm64 --split-per-abi
+          mkdir -p ../dist
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ../dist/PaperShuffle-Android-arm64-unsigned.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PaperShuffle-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
