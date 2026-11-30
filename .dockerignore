@@ -1,0 +1,11 @@
+.git
+.github
+.env
+.local
+.venv
+__pycache__
+**/__pycache__
+client
+dist
+tests
+.pytest_cache
