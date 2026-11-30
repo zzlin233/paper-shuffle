@@ -53,7 +53,7 @@ python -m uvicorn server.app:create_app --factory --host 127.0.0.1 --port 8010
 
 ## 构建与发行
 
-Windows 11 x64 使用 `flutter build windows --release`，再在根目录运行 `./packaging/package-windows.ps1`，由 NSIS 构建带有运行库的安装包。正式发行前用发布证书签署 EXE。Android 10+ 在 `client/android/key.properties` 配置 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`，运行 `flutter build apk --release --target-platform android-arm64`。保留签名密钥以便覆盖升级。
+Windows 11 x64 使用 `flutter build windows --release`，再在根目录运行 `./packaging/package-windows.ps1`，由 NSIS 构建带有运行库的安装包。正式发行前用发布证书签署 EXE。Android 10+ 在 `client/android/key.properties` 配置 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`，运行 `flutter build apk --release --target-platform android-arm64 --split-per-abi`。保留签名密钥以便覆盖升级。
 
 发行版包含两端安装包、源码中的同版本 Compose 配置和许可。正式分发前按实际部署与分发渠道核对大陆 APP 备案要求，并验证无 Google 服务设备上的安装与日常流程。
 
