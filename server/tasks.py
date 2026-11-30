@@ -8,7 +8,7 @@ from time import sleep
 from sqlalchemy import exists, func, select
 
 from .db import DailyJob, Edition, LoginSession, Prediction, Resolution, now
-from .library import SHANGHAI, sync_arxiv
+from .library import ArxivRateLimit, SHANGHAI, sync_arxiv
 from .reading import process_pdf
 
 logger = logging.getLogger(__name__)
@@ -73,13 +73,18 @@ def run_daily(store, settings, local_time=None):
 
 def work(store, settings):
     countdown = 0
+    arxiv_retry_at = now()
     while True:
         try:
             process_pdf(store, settings)
             if countdown == 0:
                 countdown = 30
-                run_daily(store, settings)
+                if now() >= arxiv_retry_at:
+                    run_daily(store, settings)
+        except ArxivRateLimit as exc:
+            arxiv_retry_at = exc.retry_at
+            logger.warning("%s", exc)
         except Exception as exc:
             logger.warning("Background task failed: %s", type(exc).__name__)
-        countdown -= 1
+        countdown = max(0, countdown - 1)
         sleep(2)

@@ -1,5 +1,6 @@
 import re
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from time import monotonic, sleep
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
@@ -13,6 +14,23 @@ from .ledger import paper_info
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 ARXIV_URL = "https://export.arxiv.org/api/query"
 ATOM = {"a": "http://www.w3.org/2005/Atom"}
+
+
+class ArxivRateLimit(Exception):
+    def __init__(self, retry_at):
+        self.retry_at = retry_at
+        super().__init__(f"arXiv rate-limited requests until {retry_at.isoformat()}")
+
+
+def rate_limit_deadline(value, current):
+    if value and re.fullmatch(r"[0-9]{1,8}", value.strip()):
+        return current + timedelta(seconds=max(60, int(value)))
+    if value:
+        try:
+            return max(current + timedelta(minutes=1), parsedate_to_datetime(value).astimezone(timezone.utc))
+        except (ValueError, OverflowError):
+            pass
+    return current + timedelta(minutes=15)
 
 
 def parse_arxiv(content):
@@ -77,6 +95,8 @@ def sync_arxiv(store, today, client=None):
                 "search_query": f"({categories}) AND lastUpdatedDate:[{cutoff:%Y%m%d%H%M} TO 300001010000]",
                 "max_results": 100, "sortBy": "lastUpdatedDate", "sortOrder": "descending",
             })
+            if response.status_code == 429:
+                raise ArxivRateLimit(rate_limit_deadline(response.headers.get("Retry-After"), now()))
             response.raise_for_status()
             entries = list(parse_arxiv(response.content))
             if not entries and b"<title>Error" in response.content:

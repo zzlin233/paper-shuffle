@@ -10,7 +10,7 @@ from sqlalchemy import select
 from .auth import password_hash
 from .config import Settings
 from .db import Account, LoginSession, Store, now
-from .library import SHANGHAI, sync_arxiv
+from .library import ArxivRateLimit, SHANGHAI, sync_arxiv
 from .tasks import work
 
 
@@ -53,7 +53,11 @@ def main():
         work(store, settings)
     elif args.command == "sync":
         day = now().astimezone(SHANGHAI).date().isoformat()
-        print(f"Today's edition: {sync_arxiv(store, day)} papers")
+        try:
+            count = sync_arxiv(store, day)
+        except ArxivRateLimit as exc:
+            raise SystemExit(str(exc)) from None
+        print(f"Today's edition: {count} papers")
     elif args.command == "demo":
         from .demo import seed_demo
         seed_demo(store)

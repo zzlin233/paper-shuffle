@@ -13,7 +13,7 @@ from server.app import create_app
 from server.auth import password_hash
 from server.config import Settings
 from server.db import Account, Base, Direction, Edition, Paper, PaperVersion, Prediction, Store, now
-from server.library import SHANGHAI, sync_arxiv
+from server.library import ArxivRateLimit, SHANGHAI, rate_limit_deadline, sync_arxiv
 from server.reading import ask_paper, process_pdf
 from server.tasks import run_daily
 
@@ -219,9 +219,21 @@ def test_arxiv_top_five_retains_prior_edition_and_does_not_leak(harness):
         lambda request: httpx.Response(200, text=atom([])),
     )) as empty:
         assert sync_arxiv(store, "2026-11-30", empty) == 0
+    with httpx.Client(transport=httpx.MockTransport(
+        lambda request: httpx.Response(429, headers={"Retry-After": "1200"}),
+    )) as limited:
+        with pytest.raises(ArxivRateLimit) as error:
+            sync_arxiv(store, "2026-11-30", limited)
+        assert error.value.retry_at >= now() + timedelta(minutes=19)
     section = client.get("/v1/feed", params={"direction_id": direction["id"]}).json()["sections"][0]
     assert len(section["items"]) == 5 and section["day"] == "2026-11-29"
     assert all("abstract" not in item and "url" not in item for item in section["items"])
+
+
+def test_arxiv_retry_after_supports_http_dates_and_missing_header():
+    current = datetime.fromisoformat("2026-11-30T00:00:00+00:00")
+    assert rate_limit_deadline(None, current) == current + timedelta(minutes=15)
+    assert rate_limit_deadline("Mon, 30 Nov 2026 00:45:00 GMT", current) == current + timedelta(minutes=45)
 
 
 def test_digest_has_no_paper_metadata_and_sends_once(harness, monkeypatch):
