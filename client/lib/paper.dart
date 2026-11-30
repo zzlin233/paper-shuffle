@@ -35,8 +35,10 @@ class _PaperDetailState extends State<PaperDetail> with WidgetsBindingObserver {
   late Json paper = widget.summary;
   List<Json> exchanges = [], predictions = [];
   final question = TextEditingController();
+  final pdfController = PdfViewerController();
   Timer? pdfCheck;
   Future<Uint8List>? pdfBytes;
+  int? inlinePdfPage;
   int tab = 0, loadSequence = 0;
   bool busy = false, asking = false;
   String? error;
@@ -190,7 +192,18 @@ class _PaperDetailState extends State<PaperDetail> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> openPdf([int at = 1]) async {
+  Future<void> openPdf({required bool inline, int at = 1}) async {
+    if (inline) {
+      if (inlinePdfPage != null && pdfController.isReady) {
+        await pdfController.goToPage(pageNumber: at);
+      } else {
+        setState(() {
+          pdfBytes ??= api.bytes('$path/pdf');
+          inlinePdfPage = at;
+        });
+      }
+      return;
+    }
     final future = pdfBytes ??= api.bytes('$path/pdf');
     await showDialog<void>(
       context: context,
@@ -199,48 +212,60 @@ class _PaperDetailState extends State<PaperDetail> with WidgetsBindingObserver {
         child: SizedBox(
           width: 1000,
           height: MediaQuery.sizeOf(context).height - 40,
-          child: Column(
-            children: [
-              ListTile(
-                title: Text(
-                  valueOf(paper, 'title'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: IconButton(
-                  tooltip: '关闭 PDF',
-                  onPressed: () => Navigator.pop(context),
-                  icon: const Icon(LucideIcons.x),
-                ),
-              ),
-              Expanded(
-                child: FutureBuilder<Uint8List>(
-                  future: future,
-                  builder: (context, snapshot) {
-                    if (snapshot.hasError) {
-                      return const EmptyState(
-                        LucideIcons.fileWarning,
-                        '无法加载 PDF',
-                      );
-                    }
-                    if (!snapshot.hasData) {
-                      return const Center(child: CircularProgressIndicator());
-                    }
-                    return PdfViewer.data(
-                      snapshot.data!,
-                      sourceName: '$id.pdf',
-                      initialPageNumber: at,
-                    );
-                  },
-                ),
-              ),
-            ],
+          child: pdfPane(
+            future: future,
+            at: at,
+            close: () => Navigator.pop(context),
           ),
         ),
       ),
     );
-    if (mounted) pdfBytes = null;
+    if (mounted && inlinePdfPage == null) pdfBytes = null;
   }
+
+  Widget pdfPane({
+    required Future<Uint8List> future,
+    required int at,
+    required VoidCallback close,
+    PdfViewerController? controller,
+  }) => ColoredBox(
+    color: page,
+    child: Column(
+      children: [
+        ListTile(
+          title: Text(
+            valueOf(paper, 'title'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing: IconButton(
+            tooltip: '关闭 PDF',
+            onPressed: close,
+            icon: const Icon(LucideIcons.x),
+          ),
+        ),
+        Expanded(
+          child: FutureBuilder<Uint8List>(
+            future: future,
+            builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return const EmptyState(LucideIcons.fileWarning, '无法加载 PDF');
+              }
+              if (!snapshot.hasData) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              return PdfViewer.data(
+                snapshot.data!,
+                sourceName: '$id.pdf',
+                controller: controller,
+                initialPageNumber: at,
+              );
+            },
+          ),
+        ),
+      ],
+    ),
+  );
 
   Future<void> ask([String? override]) async {
     final text = override ?? question.text.trim();
@@ -268,7 +293,9 @@ class _PaperDetailState extends State<PaperDetail> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final padding = constraints.maxWidth < 480 ? 18.0 : 32.0;
+      final inline = constraints.maxWidth >= 680;
+      final showingPdf = inline && inlinePdfPage != null;
+      final padding = constraints.maxWidth < 480 || showingPdf ? 18.0 : 32.0;
       final column = ListView(
         padding: EdgeInsets.fromLTRB(padding, 26, padding, 29),
         children: [
@@ -296,9 +323,9 @@ class _PaperDetailState extends State<PaperDetail> with WidgetsBindingObserver {
           const SizedBox(height: 13),
           Text(
             valueOf(paper, 'title'),
-            style: const TextStyle(
+            style: TextStyle(
               fontWeight: FontWeight.w800,
-              fontSize: 29,
+              fontSize: showingPdf ? 23 : 29,
               height: 1.18,
             ),
           ),
@@ -375,8 +402,8 @@ class _PaperDetailState extends State<PaperDetail> with WidgetsBindingObserver {
                   setState(() => tab = values.first),
             ),
             const SizedBox(height: 18),
-            if (tab == 0) ...reading(),
-            if (tab == 1) ...chat(),
+            if (tab == 0) ...reading(inline),
+            if (tab == 1) ...chat(inline),
             if (tab == 2)
               if (predictions.isEmpty)
                 const EmptyState(LucideIcons.notebookPen, '暂无关联预测')
@@ -396,11 +423,34 @@ class _PaperDetailState extends State<PaperDetail> with WidgetsBindingObserver {
           ],
         ],
       );
-      return ColoredBox(color: white, child: column);
+      return ColoredBox(
+        color: white,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(flex: 45, child: column),
+            if (showingPdf) ...[
+              const VerticalDivider(width: 1),
+              Expanded(
+                flex: 55,
+                child: pdfPane(
+                  future: pdfBytes!,
+                  at: inlinePdfPage!,
+                  controller: pdfController,
+                  close: () => setState(() {
+                    inlinePdfPage = null;
+                    pdfBytes = null;
+                  }),
+                ),
+              ),
+            ],
+          ],
+        ),
+      );
     },
   );
 
-  List<Widget> reading() {
+  List<Widget> reading(bool inline) {
     final status = valueOf(paper, 'pdf_status');
     final authors = (paper['authors'] as List? ?? []).join('，');
     return [
@@ -423,7 +473,7 @@ class _PaperDetailState extends State<PaperDetail> with WidgetsBindingObserver {
             ),
           if (const ['ready', 'scanned', 'queued'].contains(status))
             OutlinedButton.icon(
-              onPressed: openPdf,
+              onPressed: () => openPdf(inline: inline),
               icon: const Icon(LucideIcons.fileText, size: 16),
               label: const Text('打开 PDF'),
             ),
@@ -461,7 +511,7 @@ class _PaperDetailState extends State<PaperDetail> with WidgetsBindingObserver {
     ];
   }
 
-  List<Widget> chat() {
+  List<Widget> chat(bool inline) {
     final enabled = paper['llm_enabled'] == true;
     return [
       if (paper['pdf_status'] != 'ready')
@@ -478,7 +528,7 @@ class _PaperDetailState extends State<PaperDetail> with WidgetsBindingObserver {
           style: Theme.of(context).textTheme.titleMedium,
         ),
         const SizedBox(height: 6),
-        answer(exchange['answer'] as Json),
+        answer(exchange['answer'] as Json, inline),
         const Divider(),
       ],
       const SizedBox(height: 12),
@@ -513,7 +563,7 @@ class _PaperDetailState extends State<PaperDetail> with WidgetsBindingObserver {
     ];
   }
 
-  Widget answer(Json data) => Column(
+  Widget answer(Json data, bool inline) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       for (final (key, label) in [
@@ -535,7 +585,7 @@ class _PaperDetailState extends State<PaperDetail> with WidgetsBindingObserver {
               TextButton(
                 onPressed: () {
                   if (citation['page'] is int) {
-                    openPdf(citation['page'] as int);
+                    openPdf(inline: inline, at: citation['page'] as int);
                   } else {
                     setState(() => tab = 0);
                   }
